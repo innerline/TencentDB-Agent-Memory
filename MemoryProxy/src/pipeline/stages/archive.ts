@@ -18,7 +18,7 @@
 import type { ProxyConfig } from "../../types.js";
 import type { TdaiClient } from "../../tdai/client.js";
 import type { TdaiIdentity, TdaiMessage } from "../../tdai/types.js";
-import { recordTdaiTurn } from "../../tdai/recorder.js";
+import { recordTdaiTurn, shouldRecordL0 } from "../../tdai/recorder.js";
 import { trackWrite, withL0Retry } from "../../tdai/pending-writes.js";
 import { isExtractionAllowed, logExtractionSkipped } from "../../extraction-gate.js";
 import { triggerSkillExtractIfReady } from "../../skill/handler-glue.js";
@@ -126,8 +126,16 @@ export async function stageArchive(input: ArchiveStageInput): Promise<void> {
   // openai-chat/anthropic 老 handler 三者都要求; 这里保留"三者都齐"最保守判据。
   // TODO: 若发现 codex/wb 依赖"tdaiUserMessage null 时仍写 L0", 需要放宽此判据。
   const writeMode = input.tdaiWriteMode ?? "sync-await";
+  // L0 round gate (2a): write once per turn, only when the response carries
+  // no tool calls — same rule the skill lane uses. The skill trigger below
+  // keeps its own gate; only the L0 write is filtered here. Mid-turn
+  // suppressions are silent (per-call, would flood the log).
+  const l0RoundGate = shouldRecordL0({
+    assistantMessage: assistant.raw,
+    toolCallCountOverride: input.toolCallCountOverride,
+  });
   if (tdaiClient && tdaiIdentity && tdaiUserMessage) {
-    if (isExtractionAllowed(config, "tdai-memory")) {
+    if (l0RoundGate && isExtractionAllowed(config, "tdai-memory")) {
       if (writeMode === "fire-and-forget-tracked") {
         // stream 场景: 挂全局 in-flight set, retry 3 次, catch 后 warn 不 throw
         trackWrite(
@@ -144,7 +152,7 @@ export async function stageArchive(input: ArchiveStageInput): Promise<void> {
         // non-stream 场景: 直接 await, 让 handler 顶端能感知失败
         await recordTdaiTurn(tdaiClient, tdaiIdentity, tdaiUserMessage, assistant.text);
       }
-    } else {
+    } else if (l0RoundGate) {
       logExtractionSkipped(config, "tdai-memory", sessionKey);
     }
   }

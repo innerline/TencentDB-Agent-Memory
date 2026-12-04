@@ -87,7 +87,7 @@ import { matchSystemUserByUserId, hasSystemUsers } from "../../systemUser.js";
 import { handleSystemUserPassthrough } from "../../systemUserPassthrough.js";
 import { TdaiClient, buildTdaiClientForRequest } from "../../tdai/client.js";
 import { deriveTdaiIdentity } from "../../tdai/identity.js";
-import { extractLatestUserMessage, recordTdaiTurn } from "../../tdai/recorder.js";
+import { extractLatestUserMessage, recordTdaiTurn, shouldRecordL0 } from "../../tdai/recorder.js";
 import { trackWrite, withL0Retry } from "../../tdai/pending-writes.js";
 import {
   AnthropicMessageAssembler,
@@ -1633,6 +1633,11 @@ export async function runAnthropicPipeline(
   //          跳过 skill/L0 副作用。Credit 仍上报（token 消耗真实）。
   const isMainDialog = memoryTurn;
 
+  // Round gate (2a): L0 writes fire once per turn, only when the response
+  // carries no tool_use blocks (final answer); mid-turn calls of a tool loop
+  // would re-write the same user text, so they are silenced here.
+  const l0RoundGate = shouldRecordL0({ assistantMessage });
+
   // Skill extract trigger — count tool_use blocks + buffer conversation.
   // 同步 await：直到 store 落盘再继续，保证下一轮跨节点读到最新数据。
   if (isMainDialog && isExtractionAllowed(config, "skill")) {
@@ -1658,10 +1663,10 @@ export async function runAnthropicPipeline(
   // 短期记忆。**此前仅 stream=true 会写**，non-stream 请求（如工具/测试脚本
   // 常用的 stream:false）沉默丢失。缺失该调用意味着 CC non-stream 场景
   // 完全没有 L0 记忆写入。
-  if (isMainDialog && tdaiClient && isExtractionAllowed(config, "tdai-memory")) {
+  if (isMainDialog && tdaiClient && l0RoundGate && isExtractionAllowed(config, "tdai-memory")) {
     recordTdaiTurn(tdaiClient, tdaiIdentity, tdaiUserMessage, outputContent)
       .catch((err: unknown) => pipe.error("TDAI_L0", err));
-  } else if (isMainDialog && tdaiClient) {
+  } else if (isMainDialog && tdaiClient && l0RoundGate) {
     logExtractionSkipped(config, "tdai-memory", sessionKey);
   } else if (!isMainDialog) {
     console.log(`[cc-routing] skip L0 write for kind=${requestKind} session=${sessionKey}`);
@@ -1994,8 +1999,13 @@ function consumeAnthropicStream(stream: ReadableStream<Uint8Array>, ctx: Anthrop
       // CC 分流：FORK/SIDEQUERY 不是真实对话轮，跳过 L0/skill。Credit 仍上报。
       const isMainDialog = ctx.requestKind === "main";
 
+      // Round gate (2a): the stream accumulator's tool-use count is the
+      // authority (content blocks were flattened during streaming), same
+      // value the skill trigger below passes. Mid-turn calls are silenced.
+      const l0RoundGate = shouldRecordL0({ toolCallCountOverride: toolUseCount });
+
       // Tdai L0 write
-      if (isMainDialog && ctx.tdaiClient && isExtractionAllowed(ctx.config, "tdai-memory")) {
+      if (isMainDialog && ctx.tdaiClient && l0RoundGate && isExtractionAllowed(ctx.config, "tdai-memory")) {
         // Streaming 不 await（会拖慢 SSE 关流），trackWrite + withL0Retry 应对两条丢包线：
         //   - trackWrite 注册 in-flight promise 到全局 set；SIGTERM 时 index.ts 会
         //     flushPendingWrites 兜底，避免 pod rolling 时 event loop 未 flush 就退出丢 L0。
@@ -2006,7 +2016,7 @@ function consumeAnthropicStream(stream: ReadableStream<Uint8Array>, ctx: Anthrop
             outputText || null,
           )).catch((err: unknown) => pipe.error("TDAI_L0", err))
         );
-      } else if (isMainDialog && ctx.tdaiClient) {
+      } else if (isMainDialog && ctx.tdaiClient && l0RoundGate) {
         logExtractionSkipped(ctx.config, "tdai-memory", ctx.sessionKeyForSkill);
       } else if (!isMainDialog) {
         console.log(`[cc-routing] skip L0 write (stream) for kind=${ctx.requestKind} session=${ctx.sessionKeyForSkill}`);

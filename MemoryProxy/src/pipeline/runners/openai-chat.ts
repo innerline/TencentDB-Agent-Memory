@@ -89,7 +89,7 @@ import { handleSystemUserPassthrough } from "../../systemUserPassthrough.js";
 import { requireWecomIdentity } from "../../wecom-identity-form.js";
 import { TdaiClient, buildTdaiClientForRequest } from "../../tdai/client.js";
 import { deriveTdaiIdentity } from "../../tdai/identity.js";
-import { extractLatestUserMessage, recordTdaiTurn } from "../../tdai/recorder.js";
+import { extractLatestUserMessage, recordTdaiTurn, shouldRecordL0 } from "../../tdai/recorder.js";
 import { opencodeAdapter } from "../../agent-adapters/opencode.js";
 import { trackWrite, withL0Retry } from "../../tdai/pending-writes.js";
 import type { TdaiIdentity, TdaiMessage } from "../../tdai/types.js";
@@ -1591,9 +1591,15 @@ export async function runOpenaiChatPipeline(
   // upstream omits usage. Only token accounting requires usage data.
   if (upstreamResp.ok) {
     if (!usage) pipe.info("USAGE_MISSING", "non-stream response had no usage object");
-    if (tdaiClient && isExtractionAllowed(config, "tdai-memory")) {
+    // Round gate (2a): write L0 once per turn, only when the response carries
+    // no tool calls (final answer). Aux/headless requests never write (2d),
+    // explicit parity with the anthropic runner's isMainDialog gate — so a
+    // write can never fire even if tdaiClient nulling changes later.
+    // Mid-turn suppressions are silent (per-call, would flood the log).
+    const l0RoundGate = shouldRecordL0({ assistantMessage, isAuxiliary, headless: _dshHeadless });
+    if (tdaiClient && l0RoundGate && isExtractionAllowed(config, "tdai-memory")) {
       await recordTdaiTurn(tdaiClient, tdaiIdentity, tdaiUserMessage, assistantContentForTdai(assistantMessage));
-    } else if (tdaiClient) {
+    } else if (tdaiClient && l0RoundGate) {
       logExtractionSkipped(config, "tdai-memory", sessionKey);
     }
 
@@ -2020,7 +2026,18 @@ function createUsageTapTransform(ctx: TapContext): TransformStream<Uint8Array, U
       pipe.error("LANGFUSE_SPAN", langfuseErr);
     }
 
-    if (ctx.tdaiClient && isExtractionAllowed(ctx.config, "tdai-memory")) {
+    // Round gate (2a): write L0 once per turn, only on the final answer —
+    // the stream accumulator's tool-call count is the authority (blocks were
+    // flattened), same value the skill trigger below passes. Aux/headless
+    // requests never write (2d), explicit parity with anthropic isMainDialog.
+    // Mid-turn suppressions are silent (per-call, would flood the log).
+    const l0RoundGate = shouldRecordL0({
+      assistantMessage: outputMessage,
+      toolCallCountOverride: toolCallAccumulators.size,
+      isAuxiliary: ctx.isAuxiliary,
+      headless: ctx.isDshHeadless,
+    });
+    if (ctx.tdaiClient && l0RoundGate && isExtractionAllowed(ctx.config, "tdai-memory")) {
       // Streaming 不 await（会拖慢 SSE 关流体感），改成 trackWrite + 重试：
       //   - trackWrite 注册 in-flight promise 到全局 set；SIGTERM 时 index.ts 会
       //     flushPendingWrites 等待或超时兜底，避免 pod rolling 时丢 L0。
@@ -2031,7 +2048,7 @@ function createUsageTapTransform(ctx: TapContext): TransformStream<Uint8Array, U
           outputMessageContent(outputMessage),
         )).catch((err: unknown) => pipe.error("TDAI_L0", err))
       );
-    } else if (ctx.tdaiClient) {
+    } else if (ctx.tdaiClient && l0RoundGate) {
       logExtractionSkipped(ctx.config, "tdai-memory", ctx.sessionKeyForSkill);
     }
 
