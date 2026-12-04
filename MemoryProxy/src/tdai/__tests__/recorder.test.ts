@@ -1,5 +1,5 @@
 import { describe, expect, it, vi, beforeEach, afterEach } from "vitest";
-import { extractLatestUserMessage, shouldRecordL0, MAX_RECORDED_USER_CHARS } from "../recorder.js";
+import { extractLatestUserMessage, gateOversizeUser, shouldRecordL0, MAX_RECORDED_USER_CHARS } from "../recorder.js";
 import { log } from "../../report/log.js";
 
 describe("extractLatestUserMessage — oversize drop", () => {
@@ -95,5 +95,24 @@ describe("shouldRecordL0 — runner round gate", () => {
     expect(shouldRecordL0({ assistantMessage: openaiFinal, isAuxiliary: true, headless: false })).toBe(false);
     expect(shouldRecordL0({ assistantMessage: openaiFinal, isAuxiliary: false, headless: true })).toBe(false);
     expect(shouldRecordL0({ assistantMessage: openaiToolCall, isAuxiliary: true })).toBe(false);
+  });
+});
+
+describe("gateOversizeUser", () => {
+  it("passes through text at or under the cap", () => {
+    const row = gateOversizeUser("a".repeat(4096));
+    expect(row).not.toBeNull();
+    expect(row?.role).toBe("user");
+    expect(row?.content.length).toBe(4096);
+  });
+
+  it("drops text over the cap (the Honey-lane bypass shape)", () => {
+    // Pi grade 17:17Z: the opencode branch wrote a 4,946-char wrapper blob.
+    expect(gateOversizeUser("a".repeat(4946))).toBeNull();
+    expect(gateOversizeUser("a".repeat(4097))).toBeNull();
+  });
+
+  it("drops an empty string as no row, not as a crash", () => {
+    expect(gateOversizeUser("")).toEqual({ role: "user", content: "" });
   });
 });

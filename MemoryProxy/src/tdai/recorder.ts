@@ -28,21 +28,30 @@ export { extractUserQueryText };
  */
 export const MAX_RECORDED_USER_CHARS = 4096;
 
+/**
+ * Oversize gate shared by every L0 user-message builder (the shared-recorder
+ * scan, the opencode branch, the codex/workbuddy variants). >4096 chars of
+ * "user" text is harness-context soup, not a typed query — the message (and
+ * the turn) is skipped for L0 with one counter log per hit. Every builder
+ * MUST route through this gate: a builder that bypasses it reopens the
+ * wrapper-blob leak (caught by Pi's grade pass 2026-12-04 — the opencode
+ * branch built its L0 message straight from adapter extractUserText).
+ */
+export function gateOversizeUser(content: string): TdaiMessage | null {
+  if (content.length > MAX_RECORDED_USER_CHARS) {
+    log.info("tdai-recorder:skip-oversize-user", { len: content.length });
+    return null;
+  }
+  return { role: "user", content };
+}
+
 export function extractLatestUserMessage(messages: unknown[]): TdaiMessage | null {
   for (let i = messages.length - 1; i >= 0; i--) {
     const msg = messages[i] as Record<string, unknown>;
     if (msg?.role !== "user") continue;
     // 只取真实 user_query，避免把 harness 上下文写进 L0
     const content = extractUserQueryText(extractContentText(msg.content));
-    if (content.trim()) {
-      // Oversize drop: >4096 chars of "user" text is not a typed query —
-      // skip this message (and the turn) for L0. One counter log per hit.
-      if (content.length > MAX_RECORDED_USER_CHARS) {
-        log.info("tdai-recorder:skip-oversize-user", { len: content.length });
-        return null;
-      }
-      return { role: "user", content };
-    }
+    if (content.trim()) return gateOversizeUser(content);
   }
   return null;
 }

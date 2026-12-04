@@ -10,3 +10,12 @@ describe("openai-chat runner source", () => {
     expect(source.includes("session-init-debug")).toBe(false);
   });
 });
+
+describe("T3 — opencode-source L0 branch routes through the oversize gate", () => {
+  const src = readFileSync(RUNNER_PATH, "utf8");
+
+  it("builds the opencode L0 user message via gateOversizeUser, not a raw literal", () => {
+    expect(src).toContain("gateOversizeUser(opencodeUserQuery)");
+    expect(src).not.toContain('{ role: "user", content: opencodeUserQuery }');
+  });
+});
