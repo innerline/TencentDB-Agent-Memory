@@ -89,7 +89,7 @@ import { handleSystemUserPassthrough } from "../../systemUserPassthrough.js";
 import { requireWecomIdentity } from "../../wecom-identity-form.js";
 import { TdaiClient, buildTdaiClientForRequest } from "../../tdai/client.js";
 import { deriveTdaiIdentity } from "../../tdai/identity.js";
-import { extractLatestUserMessage, recordTdaiTurn, shouldRecordL0 } from "../../tdai/recorder.js";
+import { extractLatestUserMessage, gateOversizeUser, recordTdaiTurn, shouldRecordL0 } from "../../tdai/recorder.js";
 import { opencodeAdapter } from "../../agent-adapters/opencode.js";
 import { trackWrite, withL0Retry } from "../../tdai/pending-writes.js";
 import type { TdaiIdentity, TdaiMessage } from "../../tdai/types.js";
@@ -1009,7 +1009,7 @@ export async function runOpenaiChatPipeline(
         : "")
     : null;
   const tdaiUserMessage: TdaiMessage | null = agentSource === "opencode"
-    ? (opencodeUserQuery ? { role: "user", content: opencodeUserQuery } : null)
+    ? (opencodeUserQuery ? gateOversizeUser(opencodeUserQuery) : null)
     : extractLatestUserMessage(messages);
 
   // ── Context injection (via shared stage, before cost guard) ─────────────
