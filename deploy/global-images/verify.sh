@@ -15,6 +15,8 @@
 #      - openai 协议：GET {base}/models，不消耗 token
 #      - anthropic 协议：POST {base}/v1/messages max_tokens=1，消耗 ≤ 10 token
 #      - 若容器已运行，额外 docker exec 从容器内再打一次（验证容器 → LLM 网络可达）
+#   7. 启动脚本 run -d 是否带 --restart 策略（缺失 → 容器 recreate 后回到 restart=no，
+#      引擎重启/重启机器即失联）
 #
 # 全部通过 → exit 0；有错 → exit 1；只 warn → exit 0
 
@@ -180,6 +182,38 @@ else
   ERRORS=$((ERRORS+1))
   echo "${C_RED}[error]${C_RST} docker 不可用" >&2
 fi
+
+# 7. 启动脚本 run -d 必须带 --restart 策略
+#    （缺失 → recreate 后 restart=no，引擎重启/重启机器即容器失联）
+info "检查 7: 启动脚本 run -d 的 --restart 策略"
+_restart_scan_fail=0
+_scanned=0
+for _f in "$SCRIPT_DIR"/start-*.sh; do
+  [[ -f "$_f" ]] || continue
+  _scanned=$((_scanned+1))
+  _buf=""
+  while IFS= read -r _line; do
+    if [[ -z "$_buf" ]]; then
+      [[ "$_line" == *"run -d --name"* ]] && _buf="$_line"
+    else
+      _buf+=$'\n'"$_line"
+      [[ "$_line" == *\\ ]] && continue
+      if [[ "$_buf" != *--restart* ]]; then
+        _restart_scan_fail=1
+        ERRORS=$((ERRORS+1))
+        echo "${C_RED}[error]${C_RST} $(basename "$_f") 的 run -d 启动块缺少 --restart 策略:" >&2
+        echo "$_buf" >&2
+      fi
+      _buf=""
+    fi
+  done < "$_f"
+done
+if (( _scanned == 0 )); then
+  _restart_scan_fail=1
+  ERRORS=$((ERRORS+1))
+  echo "${C_RED}[error]${C_RST} 未找到任何 start-*.sh —— 扫描落空，按失败处理" >&2
+fi
+(( _restart_scan_fail == 0 )) && ok "所有 run -d 启动块均带 --restart 策略（扫描 ${_scanned} 个启动脚本）"
 
 # 2. .env
 if [[ ! -f "$ENV_FILE" ]]; then

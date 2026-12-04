@@ -84,6 +84,7 @@ if [[ "$MEMORY_CORE_STORE_MODE" == "mongodb" || "$MEMORY_CORE_METADATA_BACKEND" 
       # 不固定时容器重建 → 主机名变化 → RS 配置里的旧成员名失配 → 永远无 primary
       # （not primary / ReplicaSetNoPrimary），只能清卷重来。
       $DOCKER run -d --name "$MONGO_LOCAL_CONTAINER" \
+        --restart unless-stopped \
         --hostname mongo-search \
         --network "$NETWORK" \
         --network-alias mongo-search \
@@ -242,6 +243,7 @@ YAML
 
 info "启动 memory-core (image=$MEMORY_CORE_IMAGE, port=$MEMORY_CORE_PORT)"
 $DOCKER run -d --name "$CONTAINER" \
+  --restart unless-stopped \
   --network "$NETWORK" \
   --network-alias memory-core \
   -p "127.0.0.1:${MEMORY_CORE_PORT}:8420" \

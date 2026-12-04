@@ -180,6 +180,7 @@ if [[ "$PROXY_ENABLE_STORAGE" == "1" ]]; then
 fi
 # shellcheck disable=SC2068  # empty-array-safe expansion (macOS bash 3.2 + set -u)
 $DOCKER run -d --name "$CONTAINER" \
+  --restart unless-stopped \
   --network "$NETWORK" \
   --network-alias proxy \
   --add-host=host.docker.internal:host-gateway \
