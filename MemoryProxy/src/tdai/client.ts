@@ -19,12 +19,20 @@ interface TdaiEnvelope<T = unknown> {
 const TDAI_MESSAGE_CONTENT_MAX_CHARS = 8192;
 const TDAI_CONVERSATION_MAX_MESSAGES = 100;
 
+/** Whitespace per /\s/ — space, tabs, newlines, NBSP, ideographic space, ... */
+const WHITESPACE_RE = /\s/;
+
 /**
  * Split messages to fit the gateway schema without losing content or breaking
  * UTF-16 surrogate pairs. The gateway validates string.length, so this limit
  * intentionally uses JavaScript code units rather than UTF-8 bytes.
+ *
+ * Chunk boundaries fall on whitespace when one exists inside the window, so
+ * no chunk cuts mid-word; a single unbroken run with no whitespace keeps the
+ * hard split as the last resort. The cap itself must not change — the
+ * gateway validates string.length.
  */
-function chunkConversationMessages(messages: TdaiMessage[]): TdaiMessage[] {
+export function chunkConversationMessages(messages: TdaiMessage[]): TdaiMessage[] {
   return messages.flatMap((message) => {
     if (message.content.length <= TDAI_MESSAGE_CONTENT_MAX_CHARS) return [message];
 
@@ -32,12 +40,27 @@ function chunkConversationMessages(messages: TdaiMessage[]): TdaiMessage[] {
     let start = 0;
     while (start < message.content.length) {
       let end = Math.min(start + TDAI_MESSAGE_CONTENT_MAX_CHARS, message.content.length);
-      if (
-        end < message.content.length
-        && isHighSurrogate(message.content.charCodeAt(end - 1))
-        && isLowSurrogate(message.content.charCodeAt(end))
-      ) {
-        end -= 1;
+      if (end < message.content.length) {
+        // Search backwards from the cap for the last whitespace strictly
+        // inside the window; the whitespace char leads the next chunk, so
+        // join("") reconstructs the original text.
+        for (let i = end - 1; i > start; i--) {
+          if (WHITESPACE_RE.test(message.content[i])) {
+            end = i;
+            break;
+          }
+        }
+        // Surrogate-pair safety stays last (applied after the whitespace
+        // adjustment): a boundary may not split a surrogate pair. In
+        // practice this only fires on hard splits — a whitespace boundary
+        // cannot land between the halves of an astral char.
+        if (
+          end < message.content.length
+          && isHighSurrogate(message.content.charCodeAt(end - 1))
+          && isLowSurrogate(message.content.charCodeAt(end))
+        ) {
+          end -= 1;
+        }
       }
       chunks.push({ role: message.role, content: message.content.slice(start, end) });
       start = end;
