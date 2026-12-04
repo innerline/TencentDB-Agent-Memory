@@ -583,22 +583,6 @@ export async function runOpenaiChatPipeline(
   let messages = Array.isArray(body.messages) ? body.messages : [];
   const isStream = body.stream === true;
 
-  // [debug] Log last 3 message roles and content types to diagnose session-init issues
-  if (config.sessionInit?.enabled && messages.length > 2) {
-    const tail = messages.slice(-3);
-    const summary = tail.map((m: any, idx: number) => {
-      const role = m.role;
-      const ct = m.content;
-      const contentType = typeof ct === "string" ? `string(${ct.slice(0, 80)})` :
-        Array.isArray(ct) ? `array[${ct.map((b: any) => b.type).join(",")}]` :
-        ct === null ? "null" : typeof ct;
-      const tcid = m.tool_call_id;
-      const tcs = m.tool_calls ? `tool_calls[${m.tool_calls.map((t: any) => t.id).join(",")}]` : "";
-      return `[${idx}]role=${role} content=${contentType} tool_call_id=${tcid} ${tcs}`;
-    }).join(" | ");
-    console.log(`[session-init-debug] raw-tail msgs=${messages.length} ${summary}`);
-  }
-
   // ── Resolve agent source from URL path (e.g. /claude-code/v1/chat/completions) ──
   const pathParts = c.req.path.split("/").filter(Boolean);
   const agentFromPath = pathParts[0] && !["v1", "proxy", "skill-bridge", "memory-bridge"].includes(pathParts[0])
