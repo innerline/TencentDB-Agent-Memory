@@ -29,13 +29,24 @@ export { extractUserQueryText };
 export const MAX_RECORDED_USER_CHARS = 4096;
 
 /**
- * Oversize gate shared by every L0 user-message builder (the shared-recorder
- * scan, the opencode branch, the codex/workbuddy variants). >4096 chars of
+ * Oversize gate shared by the L0 user-message builders. >4096 chars of
  * "user" text is harness-context soup, not a typed query — the message (and
  * the turn) is skipped for L0 with one counter log per hit. Every builder
  * MUST route through this gate: a builder that bypasses it reopens the
- * wrapper-blob leak (caught by Pi's grade pass 2026-12-04 — the opencode
- * branch built its L0 message straight from adapter extractUserText).
+ * wrapper-blob leak.
+ *
+ * Coverage at the time of writing (tree-wide enumeration 2026-12-05):
+ * gated — the shared-recorder scan (extractLatestUserMessage below), the
+ * opencode arm in pipeline/runners/openai-chat.ts, and the codex builder
+ * (pipeline/runners/codex.ts extractLatestCodexUserMessage, gated T4
+ * 2026-12-05). NOT yet gated — the workbuddy builder
+ * (pipeline/runners/workbuddy.ts extractLatestWorkbuddyUserMessage) still
+ * returns a raw literal; it carries the same leak class on its own lane
+ * until it routes through this gate.
+ *
+ * Caught-by history: Pi's grade pass 2026-12-04 (opencode branch built its
+ * L0 message straight from adapter extractUserText); Pi's re-grade
+ * 2026-12-05 (codex builder, same class).
  */
 export function gateOversizeUser(content: string): TdaiMessage | null {
   if (content.length > MAX_RECORDED_USER_CHARS) {

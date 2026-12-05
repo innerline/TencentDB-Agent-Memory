@@ -83,6 +83,7 @@ import {
 } from "../../langfuse.js";
 import { TdaiClient, buildTdaiClientForRequest } from "../../tdai/client.js";
 import { deriveTdaiIdentity } from "../../tdai/identity.js";
+import { gateOversizeUser } from "../../tdai/recorder.js";
 import {
   ResponsesAssembler,
   buildSessionTurnContext,
@@ -133,13 +134,20 @@ const createCodexTdaiClient = buildTdaiClientForRequest;
  * 遍历判据 (type==="message" && role==="user") 与文本取值 (content[].input_text)。
  * 复用 codexAdapter.extractUserText, 保证跟 codexHandler 里 langfuse traceInput
  * 使用同一份用户提问文本 (docs/2026-08-07-codex-integration-plan.md §9)。
+ *
+ * L0 oversize gate (T4, 2026-12-05): the return routes through
+ * recorder.gateOversizeUser like every other L0 builder — >4096 chars of
+ * "user" text is harness-context soup and returns null (skipping the turn's
+ * L0 write) instead of recording a wrapper blob.
  */
-function extractLatestCodexUserMessage(input: unknown): TdaiMessage | null {
+export function extractLatestCodexUserMessage(
+  input: unknown,
+): TdaiMessage | null {
   if (!Array.isArray(input)) return null;
   const text = codexAdapter.extractUserText(input) ?? "";
   const trimmed = text.trim();
   if (!trimmed) return null;
-  return { role: "user", content: trimmed };
+  return gateOversizeUser(trimmed);
 }
 
 // ── Codex session state (exported for unit tests) ────────────────────────────
