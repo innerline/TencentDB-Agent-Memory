@@ -86,6 +86,7 @@ import {
 // ── TDAI L0 + Skill extraction imports ────────────────────────────────────────
 import { TdaiClient, buildTdaiClientForRequest } from "../../tdai/client.js";
 import { deriveTdaiIdentity } from "../../tdai/identity.js";
+import { gateOversizeUser } from "../../tdai/recorder.js";
 import {
   ResponsesAssembler,
   buildSessionTurnContext,
@@ -337,12 +338,19 @@ export interface WorkbuddyArchiveCtx {
 
 /**
  * 从 responses API body.input[] 提取 latest user message 用于 L0 write。
+ *
+ * L0 oversize gate (T5, 2026-12-05): the return routes through
+ * recorder.gateOversizeUser like every other L0 builder — >4096 chars of
+ * "user" text is harness-context soup and returns null (skipping the turn's
+ * L0 write) instead of recording a wrapper blob.
  */
-function extractLatestWorkbuddyUserMessage(input: unknown): TdaiMessage | null {
+export function extractLatestWorkbuddyUserMessage(
+  input: unknown,
+): TdaiMessage | null {
   if (!Array.isArray(input)) return null;
   const text = workbuddyAdapter.extractUserText(input);
   if (!text) return null;
-  return { role: "user", content: text };
+  return gateOversizeUser(text);
 }
 
 // createWorkbuddyTdaiClient 老实现漏传 spaceId (bug: multi-tenant 时写错 tenant),

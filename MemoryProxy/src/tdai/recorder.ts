@@ -35,18 +35,17 @@ export const MAX_RECORDED_USER_CHARS = 4096;
  * MUST route through this gate: a builder that bypasses it reopens the
  * wrapper-blob leak.
  *
- * Coverage at the time of writing (tree-wide enumeration 2026-12-05):
- * gated — the shared-recorder scan (extractLatestUserMessage below), the
- * opencode arm in pipeline/runners/openai-chat.ts, and the codex builder
+ * Coverage (tree-wide enumeration 2026-12-05): ALL FOUR builders gated —
+ * the shared-recorder scan (extractLatestUserMessage below), the opencode
+ * arm in pipeline/runners/openai-chat.ts, the codex builder
  * (pipeline/runners/codex.ts extractLatestCodexUserMessage, gated T4
- * 2026-12-05). NOT yet gated — the workbuddy builder
- * (pipeline/runners/workbuddy.ts extractLatestWorkbuddyUserMessage) still
- * returns a raw literal; it carries the same leak class on its own lane
- * until it routes through this gate.
+ * 2026-12-05), and the workbuddy builder (pipeline/runners/workbuddy.ts
+ * extractLatestWorkbuddyUserMessage, gated T5 2026-12-05).
  *
  * Caught-by history: Pi's grade pass 2026-12-04 (opencode branch built its
  * L0 message straight from adapter extractUserText); Pi's re-grade
- * 2026-12-05 (codex builder, same class).
+ * 2026-12-05 (codex builder, same class); same pass (workbuddy builder,
+ * found in the T4 tree-wide enumeration, closed T5).
  */
 export function gateOversizeUser(content: string): TdaiMessage | null {
   if (content.length > MAX_RECORDED_USER_CHARS) {
