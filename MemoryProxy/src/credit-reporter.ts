@@ -421,6 +421,12 @@ export async function tryReportCreditFromPath(
     return { attempted: false, ok: false };
   }
 
+  // No report URL configured (e.g. vendor billing endpoint intentionally unset)
+  // → skip entirely; empty-URL attempts would fail on every call (2026-12-08).
+  if (!config.url) {
+    return { attempted: false, ok: false };
+  }
+
   const spaceId = extractSpaceIdFromPath(path);
   if (!spaceId || !usage || Object.keys(usage).length === 0) {
     return { attempted: false, ok: false };
