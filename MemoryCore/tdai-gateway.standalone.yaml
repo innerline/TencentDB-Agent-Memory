@@ -61,6 +61,9 @@ upstream:
     - agent_source: openclaw
       protocol: anthropic
       display_name: OpenClaw
+    - agent_source: zcode
+      protocol: openai-chat
+      display_name: ZCode
 
 # ── Memory 引擎配置 ──
 memory:

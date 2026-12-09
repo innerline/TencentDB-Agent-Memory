@@ -33,6 +33,7 @@ export const HEADER_ONLY_AGENTS: ReadonlySet<string> = new Set([
   "hermes",
   "openclaw",
   "pi",
+  "zcode", // 2026-12-09: Buzz-spawned harness seat — no interactive form UI
 ]);
 
 /** True when the agent has no interactive form UI to fall back on. */

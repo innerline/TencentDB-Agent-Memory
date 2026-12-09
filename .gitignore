@@ -142,3 +142,6 @@ z_config/
 
 # per-agent TAM user records (contain sk-mem user keys)
 deploy/global-images/.*-user.json
+
+# 2026-12-09 OpenCode: zcode TAM identity record (key material)
+deploy/global-images/.zcode-user.json

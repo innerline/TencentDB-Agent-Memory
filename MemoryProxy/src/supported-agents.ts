@@ -57,6 +57,9 @@ export const DEFAULT_SUPPORTED_AGENTS: SupportedAgent[] = [
   { agent_source: "pi",          protocol: "openai-chat",      display_name: "Pi" },
   { agent_source: "hermes",      protocol: "anthropic",        display_name: "Hermes" },
   { agent_source: "openclaw",    protocol: "anthropic",        display_name: "OpenClaw" },
+  // 2026-12-09 OpenCode leg: ZCode (Buzz-spawned harness seat) — header-only like
+  // pi/hermes; rides its own upstream.agents.zcode lane (start-proxy.sh generated).
+  { agent_source: "zcode",       protocol: "openai-chat",      display_name: "ZCode" },
 ];
 
 /** O(1) 查表:agent_source → SupportedAgent。 */

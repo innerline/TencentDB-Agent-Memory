@@ -80,6 +80,29 @@ fi
 
 bool() { [[ "$1" == "1" ]] && echo "true" || echo "false"; }
 
+# ── 2026-12-09 OpenCode leg: per-agent upstream lanes (restart-survivable) ──
+# Any PROXY_AGENT_<NAME>_URL / PROXY_AGENT_<NAME>_API_KEY pair in .env becomes an
+# upstream.agents.<lowercase-name> entry. The proxy picks the lane from the URL
+# path prefix (/​<agent>/default/v1 → resolve-target-full.ts agentFromPath), so a
+# lane added here survives container recreation. Without this block a restart
+# regenerated config.yaml from .env alone and silently DROPPED every per-agent
+# key split (that is exactly how the 2026-12-09 night lanes existed only as a
+# hand edit). Values must not contain '$' (unquoted heredoc expansion).
+AGENTS_YAML=""
+for _kvar in $(env | LC_ALL=C sort | sed -n 's/^\(PROXY_AGENT_[A-Z0-9_]*_API_KEY\)=.*/\1/p'); do
+  _uvar="${_kvar%_API_KEY}_URL"
+  _name="$(printf '%s' "${_kvar#PROXY_AGENT_}" | sed 's/_API_KEY$//' | tr 'A-Z' 'a-z')"
+  _uval="${!_uvar:-}"
+  _kval="${!_kvar:-}"
+  [[ -z "$_uval" ]] && _uval="$PROXY_UPSTREAM_URL"
+  AGENTS_YAML="${AGENTS_YAML}    ${_name}:
+      url: \"${_uval}\"
+      apiKey: \"${_kval}\"
+"
+done
+[[ -n "$AGENTS_YAML" ]] && AGENTS_YAML="  agents:
+${AGENTS_YAML}"
+
 info "生成 proxy config → $CONFIG_FILE  (auth=$(bool $PROXY_ENABLE_AUTH) session-init=$(bool $PROXY_ENABLE_SESSION_INIT) tdai=$(bool $PROXY_ENABLE_TDAI))"
 cat > "$CONFIG_FILE" <<YAML
 # 由 start-proxy.sh 自动生成 —— 每次启动覆盖，请不要手动改。
@@ -95,6 +118,7 @@ server:
 upstream:
   url: "${PROXY_UPSTREAM_URL}"
   apiKey: "${PROXY_UPSTREAM_API_KEY}"
+${AGENTS_YAML}
 
 log:
   file: ""
