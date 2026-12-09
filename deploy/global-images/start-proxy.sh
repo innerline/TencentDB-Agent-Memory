@@ -171,6 +171,14 @@ sessionInit:
 costGuard:
   enabled: false
 
+# 2026-12-09 OpenCode leg: the vendor usage report has no home in this deployment.
+# An empty url makes the reporter skip at source (proxy commit c5cb2b9). Without
+# this block the image's factory placeholder is used and EVERY call logs a failed
+# report (591 in 4 h on Dec 8; again after the 2026-12-09 01:1xZ regeneration —
+# the earlier fix was a hand edit this generator overwrote).
+creditReport:
+  url: ""
+
 # 打开 skill + knowledge + tdai-memory 三个注入器；
 # knowledge 依赖 memory-hub 起来，否则 hook 内部会降级为空块。
 injection:
@@ -203,12 +211,17 @@ if [[ "$PROXY_ENABLE_STORAGE" == "1" ]]; then
   VOL_ARGS=(-v tdai-proxy-data:/data/tdai-memory-proxy)
 fi
 # shellcheck disable=SC2068  # empty-array-safe expansion (macOS bash 3.2 + set -u)
+# RATELIMIT_RETRY_MAX — the 429 burst backoff ladder (proxy commit 7aeabcc). The proxy
+# reads it from the container env at start; built-in default is 3 (~17 s of coverage).
+# 5 was the value verified live on Dec 8 (~70 s). Passed here so a restart can never
+# fall back to 3 again (it did at the 2026-12-09 01:10Z restart).
 $DOCKER run -d --name "$CONTAINER" \
   --restart unless-stopped \
   --network "$NETWORK" \
   --network-alias proxy \
   --add-host=host.docker.internal:host-gateway \
   -p "127.0.0.1:${PROXY_PORT}:8096" \
+  -e RATELIMIT_RETRY_MAX="${RATELIMIT_RETRY_MAX:-5}" \
   -v "$CONFIG_FILE:/data/config.yaml:ro" \
   ${VOL_ARGS[@]+"${VOL_ARGS[@]}"} \
   "$PROXY_IMAGE" >/dev/null
