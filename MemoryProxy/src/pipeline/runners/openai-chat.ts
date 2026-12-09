@@ -89,8 +89,15 @@ import { handleSystemUserPassthrough } from "../../systemUserPassthrough.js";
 import { requireWecomIdentity } from "../../wecom-identity-form.js";
 import { TdaiClient, buildTdaiClientForRequest } from "../../tdai/client.js";
 import { deriveTdaiIdentity } from "../../tdai/identity.js";
-import { extractLatestUserMessage, gateOversizeUser, recordTdaiTurn, shouldRecordL0 } from "../../tdai/recorder.js";
-import { opencodeAdapter } from "../../agent-adapters/opencode.js";
+import {
+  extractContentText,
+  extractLatestUserMessage,
+  recallTurnUserMessage,
+  recordTdaiTurn,
+  rememberTurnUserMessage,
+  shouldRecordL0,
+  userMessageFromRaw,
+} from "../../tdai/recorder.js";
 import { trackWrite, withL0Retry } from "../../tdai/pending-writes.js";
 import type { TdaiIdentity, TdaiMessage } from "../../tdai/types.js";
 import {
@@ -1003,13 +1010,15 @@ export async function runOpenaiChatPipeline(
   // continuation ends with a tool message and must not be counted as another
   // human input. Capture this before injection can prepend recalled memories.
   const lastInboundMessage = messages[messages.length - 1] as Record<string, unknown> | undefined;
-  const opencodeUserQuery = agentSource === "opencode"
-    ? (lastInboundMessage?.role === "user" && !isAuxiliary
-        ? (opencodeAdapter.extractUserText(lastInboundMessage.content) ?? "")
-        : "")
-    : null;
+  // The fresh human turn is visible only on the turn's FIRST call; the L0 round gate
+  // writes on the turn's FINAL call, which ends with a tool result. Hold the first
+  // call's user message for the session and hand it to the final call (2026-12-09 —
+  // before this, an OpenCode turn with any tool call never reached L0).
+  if (agentSource === "opencode" && lastInboundMessage?.role === "user" && !isAuxiliary) {
+    rememberTurnUserMessage(sessionKey, userMessageFromRaw(extractContentText(lastInboundMessage.content)));
+  }
   const tdaiUserMessage: TdaiMessage | null = agentSource === "opencode"
-    ? (opencodeUserQuery ? gateOversizeUser(opencodeUserQuery) : null)
+    ? recallTurnUserMessage(sessionKey)
     : extractLatestUserMessage(messages);
 
   // ── Context injection (via shared stage, before cost guard) ─────────────
@@ -1124,14 +1133,16 @@ export async function runOpenaiChatPipeline(
   // ever moves forward. See resolveMonotonicTurnSeq.
   // ── Turn context 装配 via shared stageBuildLangfuseTurnContext ──
   // 58e4c55b opencode fix: opencode 的 userQuery 由 caller 算好后覆写, 不走
-  // stage 内默认 resolveLatestUserQuery (见上方 opencodeUserQuery 计算与注释)。
+  // stage 内默认 resolveLatestUserQuery —— 即上面 openai arm 的 tdaiUserMessage
+  // （首轮捕获、本回合最终一轮回读的那条；2026-12-09 起工具循环的后续调用也带上
+  // 这句话，而不是空串）。
   // preResolvedTurnSeq=resolvedTurnSeq: 复用入口已算的权威 turnSeq, 跳过
   // 本 stage 内重复的 countHumanTurns + Redis Lua, 保证 LLM generation 挂
   // 到跟上面 injection / mem-command 同一条 Langfuse trace。
   const { turnSeq, lf } = await stageBuildLangfuseTurnContext({
     config, sessionKey, keyId, target, messages, protocol: "openai",
     traceTags, path: c.req.path, headers: lcHeaders, body, spaceId,
-    userQueryOverride: opencodeUserQuery,
+    userQueryOverride: agentSource === "opencode" ? (tdaiUserMessage?.content ?? "") : null,
     wecomName,
     preResolvedTurnSeq: resolvedTurnSeq,
   });

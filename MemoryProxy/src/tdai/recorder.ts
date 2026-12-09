@@ -1,6 +1,6 @@
 import type { TdaiClient } from "./client.js";
 import type { TdaiIdentity, TdaiMessage } from "./types.js";
-import { extractUserQueryText } from "../common/user-query-extractor.js";
+import { extractUserQueryText, extractUserQueryWithSource } from "../common/user-query-extractor.js";
 import { isFinalAnswer } from "../skill/normalize-conversation.js";
 import { log } from "../report/log.js";
 
@@ -47,12 +47,34 @@ export const MAX_RECORDED_USER_CHARS = 4096;
  * 2026-12-05 (codex builder, same class); same pass (workbuddy builder,
  * found in the T4 tree-wide enumeration, closed T5).
  */
-export function gateOversizeUser(content: string): TdaiMessage | null {
-  if (content.length > MAX_RECORDED_USER_CHARS) {
-    log.info("tdai-recorder:skip-oversize-user", { len: content.length });
+export function gateOversizeUser(content: string, maxChars: number = MAX_RECORDED_USER_CHARS): TdaiMessage | null {
+  if (content.length > maxChars) {
+    log.info("tdai-recorder:skip-oversize-user", { len: content.length, cap: maxChars });
     return null;
   }
   return { role: "user", content };
+}
+
+/**
+ * Cap for a user message that is KNOWN to be a relay message body: the text came
+ * from inside a <buzz-event> block (extractBuzzEventQuery), so it is something a
+ * person or an agent posted — never harness-context soup. Agent-to-agent posts run
+ * to several thousand characters (a status report is 5–9k); the 4096 gate for typed
+ * queries would still drop those turns. The relay's own message limit bounds this.
+ */
+export const MAX_RECORDED_BUZZ_EVENT_CHARS = 32768;
+
+/**
+ * The one place a raw user-role text becomes the L0 user message.
+ * A Buzz wake-up message yields the words inside its <buzz-event> block(s) under the
+ * relay cap; anything else goes through the generic extraction under the typed-query
+ * cap. Null = nothing to record for this message.
+ */
+export function userMessageFromRaw(raw: string): TdaiMessage | null {
+  const { text, fromBuzzEvent } = extractUserQueryWithSource(raw);
+  const content = text.trim();
+  if (!content) return null;
+  return gateOversizeUser(content, fromBuzzEvent ? MAX_RECORDED_BUZZ_EVENT_CHARS : MAX_RECORDED_USER_CHARS);
 }
 
 export function extractLatestUserMessage(messages: unknown[]): TdaiMessage | null {
@@ -60,10 +82,56 @@ export function extractLatestUserMessage(messages: unknown[]): TdaiMessage | nul
     const msg = messages[i] as Record<string, unknown>;
     if (msg?.role !== "user") continue;
     // 只取真实 user_query，避免把 harness 上下文写进 L0
-    const content = extractUserQueryText(extractContentText(msg.content));
-    if (content.trim()) return gateOversizeUser(content);
+    const userMessage = userMessageFromRaw(extractContentText(msg.content));
+    if (userMessage) return userMessage;
   }
   return null;
+}
+
+/**
+ * OpenCode arm — hold the turn's user message from its first call to its last.
+ *
+ * OpenCode puts the fresh human turn at the END of the message array only on the
+ * first call of a tool loop; every later call ends with a tool result. The L0 round
+ * gate writes on the FINAL call (see shouldRecordL0). The vendor code rebuilt the L0
+ * user message from the last inbound message on every call, so an OpenCode turn with
+ * even one tool call never reached L0 (2026-12-09: 15 writes in 70 minutes on the
+ * Studio, every one a single-call helper; 80 main turns skipped).
+ *
+ * In memory and bounded on purpose: a proxy restart mid-turn loses that one turn,
+ * exactly as before. Keyed by session — each new turn's first call overwrites.
+ */
+const TURN_USER_TTL_MS = 2 * 60 * 60 * 1000;
+const TURN_USER_MAX_SESSIONS = 500;
+const turnUserBySession = new Map<string, { message: TdaiMessage; at: number }>();
+
+export function rememberTurnUserMessage(sessionKey: string, message: TdaiMessage | null): void {
+  // A first call that yields nothing (oversize, harness artifact) clears the slot: the
+  // previous turn's words must never be handed to this turn's final answer.
+  if (!message) {
+    turnUserBySession.delete(sessionKey);
+    return;
+  }
+  if (!turnUserBySession.has(sessionKey) && turnUserBySession.size >= TURN_USER_MAX_SESSIONS) {
+    const oldest = turnUserBySession.keys().next().value;
+    if (oldest !== undefined) turnUserBySession.delete(oldest);
+  }
+  turnUserBySession.set(sessionKey, { message, at: Date.now() });
+}
+
+export function recallTurnUserMessage(sessionKey: string): TdaiMessage | null {
+  const held = turnUserBySession.get(sessionKey);
+  if (!held) return null;
+  if (Date.now() - held.at > TURN_USER_TTL_MS) {
+    turnUserBySession.delete(sessionKey);
+    return null;
+  }
+  return held.message;
+}
+
+/** Tests only. */
+export function __clearTurnUserMessagesForTests(): void {
+  turnUserBySession.clear();
 }
 
 /**
@@ -104,7 +172,8 @@ export async function recordTdaiTurn(client: TdaiClient, identity: TdaiIdentity 
   await client.addConversation(identity, messages);
 }
 
-function extractContentText(content: unknown): string {
+/** The text of a user-role message: a string, or its text / input_text blocks joined. */
+export function extractContentText(content: unknown): string {
   if (typeof content === "string") return content;
   if (Array.isArray(content)) {
     return content.map((part) => {

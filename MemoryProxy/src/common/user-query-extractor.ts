@@ -77,6 +77,21 @@ function isClaudeCodeInternalPrompt(text: string): boolean {
 }
 
 /**
+ * OpenCode 的标题生成请求（ACP 会话，2.2.x）：整条 user 消息形如
+ *   "Here is the first message of the conversation:\n\n<message>…</message>\n\nReply with only the title."
+ * `<message>` 里是完整的首轮内容，所以它不是人类提问，永远不该进 L0
+ * （2026-12-09：它被当成 oversize skip 计进了丢turn 统计）。
+ * 与上面的 [TITLE MODE] 标记同族。
+ */
+const OPENCODE_TITLE_PROMPT_HEAD = "Here is the first message of the conversation:";
+const OPENCODE_TITLE_PROMPT_TAIL = "Reply with only the title.";
+
+function isOpenCodeTitlePrompt(text: string): boolean {
+  const t = text.trim();
+  return t.startsWith(OPENCODE_TITLE_PROMPT_HEAD) && t.endsWith(OPENCODE_TITLE_PROMPT_TAIL);
+}
+
+/**
  * DSH 把运行环境快照作为独立 `role=user` 消息追加在真实提问之后。
  * 固定开头，与 session-init 跳过逻辑同一锚点，避免 L0 把 harness 元数据
  * 当成用户输入。真实用户提问不会以这段英文开头。
@@ -85,6 +100,45 @@ export const DSH_RUNTIME_CONTEXT_PREFIX = "Current runtime context.";
 
 export function isDshRuntimeContextSnapshot(text: string): boolean {
   return text.trimStart().startsWith(DSH_RUNTIME_CONTEXT_PREFIX);
+}
+
+/**
+ * Buzz（平台的消息 relay）唤醒 agent 时只发一条 user 消息：harness 样板装在带标签的
+ * 块里（<base> / <agent-instructions> / <team-instructions> / <core-memory> /
+ * <context> …），真正说出的话在 <buzz-event …> … </buzz-event> 块里——一块、
+ * 多块（<buzz-events> 合并唤醒）、或再包一层
+ * <new-message-arrived-while-you-were-working>。整条消息 4–6 万字符，说出的话只有几百。
+ * 2026-12-09：proxy 把每个 Buzz seat 的主回合都当成 oversize user text 丢掉了
+ * （70 分钟里 95 次中丢 80 次）。
+ *
+ * 文本里没有 <buzz-event> 时返回 null —— 调用方走通用抽取。
+ * 每块取 Content 字段（到 Tags: / Parsed: 行或块尾为止），前面带一行来源
+ * （From / Time），多块用分隔线连接。
+ */
+export function extractBuzzEventQuery(raw: string): string | null {
+  const re = /<buzz-event\b[^>]*>([\s\S]*?)<\/buzz-event>/gi;
+  const out: string[] = [];
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(raw)) !== null) {
+    const block = m[1];
+    const field = (name: string): string => {
+      const fm = block.match(new RegExp(`^${name}:[ \\t]*(.*)$`, "m"));
+      return fm ? fm[1].trim() : "";
+    };
+    const head = block.match(/^Content:[ \t]?/m);
+    if (!head || head.index === undefined) continue;
+    let content = block.slice(head.index + head[0].length);
+    const stop = content.search(/\n[ \t]*(?:Tags|Parsed):/);
+    if (stop >= 0) content = content.slice(0, stop);
+    content = content.trim();
+    if (!content) continue;
+    // "OracleBrian (npub: …, hex: …)" → "OracleBrian"；来源只留名字，不留密钥形状的串。
+    const from = field("From").split(" (")[0].trim();
+    const time = field("Time");
+    const source = [from, time].filter(Boolean).join(" — ");
+    out.push(source ? `[Buzz — ${source}]\n${content}` : content);
+  }
+  return out.length > 0 ? out.join("\n\n---\n\n") : null;
 }
 
 /**
@@ -101,9 +155,16 @@ export function extractUserQueryText(raw: string): string {
   //    这是最高优先级：即便同时含 <user_query> 也整条判定为非人类输入。
   //    真实用户输入不会命中这些锚定在开头/整串的模式。
   if (isClaudeCodeInternalPrompt(raw)) return "";
+  // OpenCode 标题生成请求：整条是 harness 工件，永不写 L0。
+  if (isOpenCodeTitlePrompt(raw)) return "";
   // DSH runtime-context 快照：纯文本、无 XML wrapper，必须整条丢弃，
   // 否则 extractLatestUserMessage 从后往前扫会把它当成真实提问写入 L0。
   if (isDshRuntimeContextSnapshot(raw)) return "";
+
+  // 0.5) Buzz 唤醒消息：harness 样板在标签块里，说出的话在 <buzz-event> 里。
+  //      有 buzz-event 就只取其 Content —— 这是消息正文，不是 harness 上下文。
+  const buzz = extractBuzzEventQuery(raw);
+  if (buzz !== null) return buzz;
 
   // 1) 优先：显式 <user_query> 块（即便同一条消息里还夹着 session-init 问答，
   //    也只取真实 query，用户输入完整保留）。
@@ -194,4 +255,23 @@ export function extractUserQueryText(raw: string): string {
 
   // 剩余即用户真实输入；若整条本就全是 CC 工件，这里会自然变空 → 不写 L0。
   return text.trim();
+}
+
+/**
+ * Same extraction, and WHO the words belong to:
+ *   - `fromBuzzEvent: true`  → the text is a relay message body (inside a <buzz-event>);
+ *                              callers may allow it a larger cap than a typed query.
+ *   - `fromBuzzEvent: false` → a typed query, or "" when the whole message is a harness
+ *                              artifact (internal prompts, the OpenCode title request, the
+ *                              DSH runtime snapshot).
+ * The artifact checks run BEFORE the relay rule, so a title request that wraps a
+ * buzz-event still yields nothing.
+ */
+export function extractUserQueryWithSource(raw: string): { text: string; fromBuzzEvent: boolean } {
+  if (isClaudeCodeInternalPrompt(raw) || isOpenCodeTitlePrompt(raw) || isDshRuntimeContextSnapshot(raw)) {
+    return { text: "", fromBuzzEvent: false };
+  }
+  const buzz = extractBuzzEventQuery(raw);
+  if (buzz !== null) return { text: buzz, fromBuzzEvent: true };
+  return { text: extractUserQueryText(raw), fromBuzzEvent: false };
 }
