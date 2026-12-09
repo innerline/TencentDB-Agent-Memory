@@ -274,6 +274,15 @@ export class SkillWorkerPool {
       }
     };
 
+    // 2026-12-09 mwp-patches: while one agent holds the extract lock, every loop
+    // re-peeks that same suppressed head about 50×/s. Logging each skip at INFO
+    // produced ~40,000 multi-line entries a minute on the Studio — enough to rotate
+    // away every other card's evidence. The skip is now logged at most once per
+    // interval per loop, carrying the number of skips it stands for.
+    const suppressLogIntervalMs = 30_000;
+    let lastSuppressLogAt = 0;
+    let suppressSkipsSinceLog = 0;
+
     while (!this.closed) {
       let agent: AgentTuple | null = null;
       try {
@@ -292,11 +301,19 @@ export class SkillWorkerPool {
       // 短抑制: 本 loop 刚失败过这个 agent, 短时间内跳过。别的 loop 抑制状态独立,
       // 会拿到别的 agent, 天然让位。
       if (isSuppressed(agent)) {
-        obsLogger.info("skill.worker.suppressed_skip", {
-          worker_id: workerId,
-          instance_id: agent.instance_id,
-          agent_id: agent.agent_id,
-        });
+        suppressSkipsSinceLog += 1;
+        const tNow = now();
+        if (tNow - lastSuppressLogAt >= suppressLogIntervalMs) {
+          lastSuppressLogAt = tNow;
+          obsLogger.info("skill.worker.suppressed_skip", {
+            worker_id: workerId,
+            instance_id: agent.instance_id,
+            agent_id: agent.agent_id,
+            suppressed_skips: suppressSkipsSinceLog,
+            interval_ms: suppressLogIntervalMs,
+          });
+          suppressSkipsSinceLog = 0;
+        }
         // 短睡防止本 loop 空转紧跟着又 peek 到自己刚抑制的 agent
         await sleep(Math.min(20, suppressTtl));
         continue;

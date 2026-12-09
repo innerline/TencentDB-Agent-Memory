@@ -136,6 +136,9 @@ export class SqliteMetadataStore implements IMetadataStore {
   // Schema
   // ============================================================
   private createSchema(): void {
+    // 2026-12-09 mwp-patches: the v1 → v2 migration of meta_instance_upstream_config runs
+    // here, BEFORE the idempotent DDL block, and only when a v1-shaped table exists.
+    this.migrateInstanceUpstreamConfigV1();
     this.db.exec(`
       CREATE TABLE IF NOT EXISTS meta_users (
         user_id TEXT PRIMARY KEY,
@@ -341,10 +344,14 @@ export class SqliteMetadataStore implements IMetadataStore {
       CREATE INDEX IF NOT EXISTS idx_meta_user_session_defaults_task
         ON meta_user_session_defaults(task_id);
 
-      -- v2 (模型组) 结构。v1 未真正投产,直接 DROP + 重建,不留兼容 shim。
+      -- v2 (模型组) 结构。v1 → v2 的 DROP 只在表还是 v1 形状时执行一次
+      -- （migrateInstanceUpstreamConfigV1，见 createSchema 开头）。
+      -- 这里必须是 IF NOT EXISTS：本 DDL 块每次打开 store 都会跑（幂等块），
+      -- 2026-12-09 之前它是一条无条件的 DROP + 重建，于是**每次 Core 启动都清空**
+      -- default / custom / extraction 三类上游组——2026-12-09 12:54Z 重启后
+      -- ZCode lane 以 400 AGENT_NOT_CONFIGURED 死掉，就是这一行造成的。
       -- 详见 docs/design/2026-08-25-instance-upstream-config.md §5.1。
-      DROP TABLE IF EXISTS meta_instance_upstream_config;
-      CREATE TABLE meta_instance_upstream_config (
+      CREATE TABLE IF NOT EXISTS meta_instance_upstream_config (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         group_id TEXT NOT NULL,
         group_type TEXT NOT NULL CHECK (group_type IN ('default','custom','extraction')),
@@ -383,6 +390,28 @@ export class SqliteMetadataStore implements IMetadataStore {
       }
     }
     this.db.exec(`DROP INDEX IF EXISTS ux_meta_users_single_system_admin`);
+  }
+
+  /**
+   * 存量库：meta_instance_upstream_config 若存在且缺 v2 标记列
+   * （supported_agents_snapshot，v2.6 方案 E 加入），即仍是 v1 形状 → DROP，
+   * 随后由 createSchema 的 `CREATE TABLE IF NOT EXISTS` 重建为 v2。
+   * 已是 v2 的表原样保留 —— 上游组（default / custom / extraction）跨重启存活。
+   *
+   * 2026-12-09 mwp-patches：此前这条迁移是 DDL 幂等块里的无条件
+   * `DROP TABLE IF EXISTS`，而幂等块每次打开 store 都执行，等于每次启动清空上游组。
+   */
+  private migrateInstanceUpstreamConfigV1(): void {
+    try {
+      const cols = this.all<{ name: string }>(
+        "SELECT name FROM pragma_table_info('meta_instance_upstream_config')",
+      );
+      if (cols.length === 0) return; // 表还不存在：交给 createSchema 建表
+      if (cols.some((c) => c.name === "supported_agents_snapshot")) return; // 已是 v2
+      this.db.exec(`DROP TABLE meta_instance_upstream_config`);
+    } catch {
+      /* 并发初始化或表缺失：pragma 对不存在的表返回空集，这里只容忍竞态 */
+    }
   }
 
   /** 存量库：若 meta_users 仍有 user_key 列，回填 meta_user_keys 后不再写入该列。 */
