@@ -239,6 +239,47 @@ skill:
       retryBackoffsMs: [5000, 15000]
   resources:
     maxResourceSizeBytes: 5000000
+
+# ── 2026-12-09 OpenCode leg: supported agents, stated explicitly ──
+# Core seeds the default upstream group from this list at the first request after every
+# start: sqlite-adapter.ts drops and recreates meta_instance_upstream_config on each store
+# open (upstream code — "v1 never shipped, just DROP + recreate" sitting inside the
+# idempotent schema block). Without zcode here, every Core restart re-seeds the group
+# without it and the ZCode lane dies with AGENT_NOT_CONFIGURED (it did at the 2026-12-09
+# 12:54Z boot). Keep aligned with MemoryProxy/src/supported-agents.ts.
+# A non-empty list here is a COMPLETE override of Core's built-in fallback list.
+upstream:
+  supportedAgents:
+    - agent_source: claude-code
+      protocol: anthropic
+      display_name: Claude Code
+    - agent_source: codebuddy
+      protocol: openai-chat
+      display_name: CodeBuddy
+    - agent_source: codex
+      protocol: openai-responses
+      display_name: Codex
+    - agent_source: workbuddy
+      protocol: openai-responses
+      display_name: WorkBuddy
+    - agent_source: dsh
+      protocol: openai-chat
+      display_name: DeepSeek Harness
+    - agent_source: opencode
+      protocol: openai-chat
+      display_name: OpenCode
+    - agent_source: pi
+      protocol: openai-chat
+      display_name: Pi
+    - agent_source: hermes
+      protocol: anthropic
+      display_name: Hermes
+    - agent_source: openclaw
+      protocol: anthropic
+      display_name: OpenClaw
+    - agent_source: zcode
+      protocol: openai-chat
+      display_name: ZCode
 YAML
 
 info "启动 memory-core (image=$MEMORY_CORE_IMAGE, port=$MEMORY_CORE_PORT)"
