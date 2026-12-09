@@ -34,7 +34,7 @@ export interface ForwardStageResult {
 }
 
 export async function stageForward(input: ForwardStageInput): Promise<ForwardStageResult> {
-  const primaryResp = await fetchWithOptionalTimeout(
+  const primaryResp = await fetchWithRateLimitRetry(
     input.upstreamUrl,
     input.upstreamHeaders,
     input.upstreamBody,
@@ -87,4 +87,82 @@ async function fetchWithOptionalTimeout(
     init.signal = AbortSignal.timeout(timeoutMs);
   }
   return fetch(url, init);
+}
+
+/** exported for stages that bypass stageForward (forward-with-retry.ts) */
+export { fetchWithRateLimitRetry };
+
+// ── 429 burst-limit retry (2026-12-08, z.ai coding-plan RPM bursts) ─────────
+// The single shared upstream key hits z.ai's per-minute request throttle
+// (error code "1302") whenever several agents fire concurrently. Clients
+// received hard 429s and their sessions died. This wrapper retries the SAME
+// target with backoff so queued requests wait out the minute instead of
+// failing. Plan-expiry errors (code "1309") are NOT retried — they can never
+// succeed. Disable with env RATELIMIT_RETRY_MAX=0.
+const RATE_LIMIT_RETRIES: number = (() => {
+  const v = Number(process.env.RATELIMIT_RETRY_MAX);
+  return Number.isFinite(v) && v >= 0 ? v : 3;
+})();
+const RATE_LIMIT_BACKOFF_MS = [2000, 5000, 10000, 20000, 30000];
+
+/** Consume the 429 body to classify it; remembers the text so the response
+ *  can be rebuilt if we stop retrying (fetch bodies are single-use). */
+async function classifyRateLimit(resp: Response): Promise<{ retryable: boolean; bodyText: string }> {
+  let bodyText = "";
+  try {
+    bodyText = await resp.text();
+  } catch {
+    bodyText = "";
+  }
+  let code: string | undefined;
+  try {
+    code = JSON.parse(bodyText)?.error?.code;
+  } catch {
+    // non-JSON body — treat any bare 429 as retryable
+  }
+  return { retryable: code !== "1309", bodyText };
+}
+
+function rebuildResponse(resp: Response, bodyText: string): Response {
+  const h = new Headers(resp.headers);
+  h.delete("content-length");
+  return new Response(bodyText, {
+    status: resp.status,
+    statusText: resp.statusText,
+    headers: h,
+  });
+}
+
+async function fetchWithRateLimitRetry(
+  url: string,
+  headers: Record<string, string>,
+  body: unknown,
+  timeoutMs: number,
+): Promise<Response> {
+  let resp = await fetchWithOptionalTimeout(url, headers, body, timeoutMs);
+  if (resp.status !== 429) return resp;
+
+  let attempt = 0;
+  let lastBodyText: string | undefined;
+  while (resp.status === 429 && attempt < RATE_LIMIT_RETRIES) {
+    const { retryable, bodyText } = await classifyRateLimit(resp);
+    lastBodyText = bodyText;
+    if (!retryable) break; // e.g. 1309 plan expired — retrying cannot succeed
+    const ra = Number(resp.headers?.get("retry-after"));
+    const delay =
+      Number.isFinite(ra) && ra > 0
+        ? ra * 1000
+        : RATE_LIMIT_BACKOFF_MS[Math.min(attempt, RATE_LIMIT_BACKOFF_MS.length - 1)];
+    console.warn(
+      `[stage-forward] 429 rate-limit burst — retry ${attempt + 1}/${RATE_LIMIT_RETRIES} in ${delay}ms`,
+    );
+    await new Promise((r) => setTimeout(r, delay));
+    resp = await fetchWithOptionalTimeout(url, headers, body, timeoutMs);
+    attempt += 1;
+  }
+  // body was consumed by classification — rebuild before handing upstream/downstream
+  if (lastBodyText !== undefined && resp.status === 429) {
+    resp = rebuildResponse(resp, lastBodyText);
+  }
+  return resp;
 }

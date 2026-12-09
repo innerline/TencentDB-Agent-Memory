@@ -17,6 +17,7 @@ import type { ForwardTarget } from "../../guard-adapter.js";
 import type { createPipeline } from "../../logger.js";
 import { enforceRateLimit, isRateLimitExceededError } from "../../rate-limit/guard.js";
 import { logPipelineUpstreamError } from "../../upstream-error-log.js";
+import { fetchWithRateLimitRetry } from "./forward.js";
 
 export interface ForwardWithRetryInput {
   target: ForwardTarget;
@@ -80,7 +81,12 @@ export async function stageForwardWithRetry(
   setTimeoutSignal(primaryFetchOpts);
 
   try {
-    upstreamResp = await fetch(input.target.url, primaryFetchOpts);
+    upstreamResp = await fetchWithRateLimitRetry(
+      input.target.url,
+      input.upstreamHeaders,
+      input.upstreamBody,
+      input.forwardTimeoutMs,
+    );
   } catch (err: unknown) {
     if (err instanceof DOMException && err.name === "TimeoutError") {
       input.pipe.error("FORWARD", `Timeout after ${input.forwardTimeoutMs / 1000}s`);
@@ -131,7 +137,12 @@ export async function stageForwardWithRetry(
         body: JSON.stringify(retryBody),
       };
       setTimeoutSignal(retryFetchOpts);
-      upstreamResp = await fetch(retryTarget.url, retryFetchOpts);
+      upstreamResp = await fetchWithRateLimitRetry(
+        retryTarget.url,
+        retryHeaders,
+        retryBody,
+        input.forwardTimeoutMs,
+      );
       input.pipe.forwardDone(
         upstreamResp.status,
         upstreamResp.headers.get("x-request-id") ?? undefined,
